@@ -64,5 +64,5 @@ python3 test_main.py
 - Fast token parsing over raw bytes (`bytes.split()`) with integer bitmasks.
 - Fixed-point exact reductions: remove empty/duplicate subsets, force uniquely covering sets, and drop dominated elements and dominated sets.
 - Split independent connected components and compact active element bits.
-- Two-heuristic greedy upper bound (max-cover and rare-element-first) and root lower bound combining volume, top-`k` sum, disjoint covering-set packing with residual volume, and exact integer dual ascent.
-- Iterative-deepening branch-and-bound with sibling exclusion, unit-element forcing, fast `k=1`/`k=2` base cases, dead-set pruning, MRV branching ordered by descending overlap, and dead-element cuts.
+- Single max-cover greedy upper bound and root lower bound combining volume, top-`k` sum, and static-order disjoint covering-set packing with residual volume (no dual ascent).
+- Iterative-deepening search without sibling exclusion plus `failed` memoization (`cur -> max infeasible k`), static-order branching element (ordered by covering degree ascending), fast `k=1`/`k=2` base cases, volume/top-`k` bounds, static-order packing bound with residual volume, and candidates ordered by descending overlap.
