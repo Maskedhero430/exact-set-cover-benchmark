@@ -150,120 +150,6 @@ def _compact(rem: int, sets: list[int]) -> tuple[int, list[int]]:
     return full, compacted
 
 
-def _greedy_ub(full: int, sets: list[int], elem_sets: list[list[int]]) -> int:
-    """Fast two-heuristic greedy upper bound (max-cover and rare-element-first)."""
-    rem = full
-    cnt = 0
-    while rem:
-        best_s = max(sets, key=lambda s: (s & rem).bit_count())
-        rem &= ~best_s
-        cnt += 1
-    best = cnt
-
-    rem = full
-    cnt = 0
-    u = len(elem_sets)
-    while rem:
-        chosen_s = 0
-        min_deg = 1 << 30
-        best_gain = -1
-        for e in range(u):
-            if not (rem & (1 << e)):
-                continue
-            deg = 0
-            cand = 0
-            cand_gain = -1
-            for s in elem_sets[e]:
-                gain = (s & rem).bit_count()
-                if gain:
-                    deg += 1
-                    if gain > cand_gain:
-                        cand_gain = gain
-                        cand = s
-            if deg == 1:
-                chosen_s = cand
-                break
-            if deg < min_deg or (deg == min_deg and cand_gain > best_gain):
-                min_deg = deg
-                best_gain = cand_gain
-                chosen_s = cand
-        rem &= ~chosen_s
-        cnt += 1
-        if cnt >= best:
-            return best
-    return cnt if cnt < best else best
-
-
-def _root_lower_bound(
-    u: int,
-    full: int,
-    sets: list[int],
-    elem_cov: list[int],
-) -> int:
-    """Tight root lower bound via volume, top-k, packing residual, and integer dual."""
-    m = len(sets)
-    rem_cnt = full.bit_count()
-    root_sizes = [s.bit_count() for s in sets]
-    max_s = root_sizes[0]
-    lb = (rem_cnt + max_s - 1) // max_s
-
-    acc = 0
-    for k, sz in enumerate(root_sizes, 1):
-        acc += sz
-        if acc >= rem_cnt:
-            if k > lb:
-                lb = k
-            break
-
-    # Disjoint covering-set packing bound + residual volume bound.
-    uncov = sorted(range(u), key=lambda e: elem_cov[e].bit_count())
-    used = 0
-    p = 0
-    p_max = 0
-    for e in uncov:
-        cov = elem_cov[e]
-        if not (cov & used):
-            p += 1
-            used |= cov
-            # sets is sorted descending by size, so lowest bit of cov has max size.
-            p_max += root_sizes[(cov & -cov).bit_length() - 1]
-    if p > lb:
-        lb = p
-    if p_max < rem_cnt:
-        res_lb = p + (rem_cnt - p_max + max_s - 1) // max_s
-        if res_lb > lb:
-            lb = res_lb
-
-    # Exact integer water-filling dual ascent bound (zero float rounding risk).
-    scale = 100000
-    slack = [scale] * m
-    rem_e = list(root_sizes)
-    dual_sum = 0
-    for e in uncov:
-        cov = elem_cov[e]
-        inc = scale
-        ct = cov
-        while ct:
-            lsb = ct & -ct
-            si = lsb.bit_length() - 1
-            v = slack[si] // rem_e[si]
-            if v < inc:
-                inc = v
-            ct ^= lsb
-        dual_sum += inc
-        ct = cov
-        while ct:
-            lsb = ct & -ct
-            si = lsb.bit_length() - 1
-            slack[si] -= inc
-            rem_e[si] -= 1
-            ct ^= lsb
-    dual_lb = (dual_sum + scale - 1) // scale
-    if dual_lb > lb:
-        lb = dual_lb
-    return lb
-
-
 def _solve_component(rem: int, sets: list[int]) -> int:
     """Exact minimum set cover for a single reduced connected component."""
     full, sets = _compact(rem, sets)
@@ -274,169 +160,146 @@ def _solve_component(rem: int, sets: list[int]) -> int:
         return -1
 
     sets = sorted(sets, key=int.bit_count, reverse=True)
-    m = len(sets)
-    set_bits = [1 << i for i in range(m)]
     elem_cov: list[int] = [0] * u
-    elem_sb: list[list[tuple[int, int]]] = [[] for _ in range(u)]
-    elem_sets: list[list[int]] = [[] for _ in range(u)]
-
+    elem_sb: list[list[int]] = [[] for _ in range(u)]
     for i, s in enumerate(sets):
-        bit = set_bits[i]
+        bit = 1 << i
         t = s
         while t:
             lsb = t & -t
             e = lsb.bit_length() - 1
             elem_cov[e] |= bit
-            elem_sb[e].append((bit, s))
-            elem_sets[e].append(s)
+            elem_sb[e].append(s)
             t ^= lsb
 
-    ub = _greedy_ub(full, sets, elem_sets)
-    root_lb = _root_lower_bound(u, full, sets, elem_cov)
-    if root_lb >= ub:
-        return ub
+    # Single greedy upper bound (max uncovered elements per step).
+    r = full
+    ub = 0
+    while r:
+        best_s = max(sets, key=lambda s: (s & r).bit_count())
+        r &= ~best_s
+        ub += 1
 
-    all_sets = (1 << m) - 1
-
-    def can_cover(cur: int, avail: int, k: int) -> bool:
-        while True:
-            if cur == 0:
-                return True
-            if k <= 0:
-                return False
-
-            best_e = -1
-            best_deg = 1 << 30
-            forced_bit = 0
-            t = cur
-            while t:
-                lsb = t & -t
-                e = lsb.bit_length() - 1
-                cov = elem_cov[e] & avail
-                d = cov.bit_count()
-                if d == 0:
-                    return False
-                if d == 1:
-                    forced_bit = cov
-                    break
-                if d < best_deg:
-                    best_deg = d
-                    best_e = e
-                t ^= lsb
-
-            if forced_bit:
-                cur &= ~sets[forced_bit.bit_length() - 1]
-                avail &= ~forced_bit
-                k -= 1
-                continue
+    # Cheap root lower bound: volume, top-k, static-order packing + residual.
+    sizes0 = [s.bit_count() for s in sets]
+    max_s = sizes0[0]
+    lb = (u + max_s - 1) // max_s
+    acc = 0
+    for k, sz in enumerate(sizes0, 1):
+        acc += sz
+        if acc >= u:
+            if k > lb:
+                lb = k
             break
 
+    static_order = sorted(range(u), key=lambda e: elem_cov[e].bit_count())
+    static_pairs = [(e, 1 << e) for e in static_order]
+
+    used = 0
+    p = 0
+    p_max = 0
+    for e in static_order:
+        cov = elem_cov[e]
+        if not (cov & used):
+            p += 1
+            used |= cov
+            # sets is sorted descending by size, so lowest bit of cov has max size.
+            p_max += sizes0[(cov & -cov).bit_length() - 1]
+    if p > lb:
+        lb = p
+    if p_max < u:
+        res_lb = p + (u - p_max + max_s - 1) // max_s
+        if res_lb > lb:
+            lb = res_lb
+    if lb >= ub:
+        return ub
+
+    # cur -> maximum k already proven infeasible (pure function of cur, no sibling exclusion).
+    failed: dict[int, int] = {}
+
+    def can(cur: int, k: int) -> bool:
+        if cur == 0:
+            return True
+        if k <= 0:
+            return False
+        if failed.get(cur, -1) >= k:
+            return False
+
+        best_e = -1
+        for e, eb in static_pairs:
+            if cur & eb:
+                best_e = e
+                break
+
         if k == 1:
-            for sb, sm in elem_sb[best_e]:
-                if (sb & avail) and (sm & cur) == cur:
+            for sm in elem_sb[best_e]:
+                if (sm & cur) == cur:
                     return True
+            failed[cur] = 1
             return False
 
         if k == 2:
-            for sb, sm in elem_sb[best_e]:
-                if sb & avail:
-                    rem2 = cur & ~sm
-                    if rem2 == 0:
+            for sm in elem_sb[best_e]:
+                r2 = cur & ~sm
+                if r2 == 0:
+                    return True
+                e2 = (r2 & -r2).bit_length() - 1
+                for sm2 in elem_sb[e2]:
+                    if (sm2 & r2) == r2:
                         return True
-                    e2 = (rem2 & -rem2).bit_length() - 1
-                    for sb2, sm2 in elem_sb[e2]:
-                        if (sb2 & avail) and (sm2 & rem2) == rem2:
-                            return True
+            failed[cur] = 2
             return False
 
-        # Active-set scan: drop dead sets, verify full coverage, gather sizes.
         rem_cnt = cur.bit_count()
-        sizes: list[int] = []
-        active_avail = 0
-        union_all = 0
-        at = avail
-        while at:
-            lsb = at & -at
-            inter = sets[lsb.bit_length() - 1] & cur
-            if inter:
-                sizes.append(inter.bit_count())
-                active_avail |= lsb
-                union_all |= inter
-            at ^= lsb
-
-        if union_all != cur:
-            return False
+        sizes = [g for s in sets if (g := (s & cur).bit_count())]
         if len(sizes) <= k:
             return True
-
         sizes.sort(reverse=True)
         max_s = sizes[0]
         if rem_cnt > k * max_s:
+            failed[cur] = k
             return False
         top_km1 = sum(sizes[: k - 1])
         if top_km1 + sizes[k - 1] < rem_cnt:
+            failed[cur] = k
             return False
-        avail = active_avail
-
-        cands: list[tuple[int, int, int]] = []
-        for sb, sm in elem_sb[best_e]:
-            if sb & avail:
-                cands.append(((sm & cur).bit_count(), sb, sm))
-        cands.sort(reverse=True)
-        if cands[0][0] + top_km1 < rem_cnt:
-            return False
-
-        # Disjoint covering-set packing bound + residual volume check.
-        uncov_elems: list[tuple[int, int]] = []
-        t = cur
-        while t:
-            lsb = t & -t
-            e = lsb.bit_length() - 1
-            uncov_elems.append(((elem_cov[e] & avail).bit_count(), e))
-            t ^= lsb
-        uncov_elems.sort()
 
         used = 0
         p = 0
         p_max = 0
-        for _, e in uncov_elems:
-            cov = elem_cov[e] & avail
-            if not (cov & used):
-                p += 1
-                if p > k:
-                    return False
-                used |= cov
-                ms = 0
-                for sb, sm in elem_sb[e]:
-                    if sb & avail:
+        for e, eb in static_pairs:
+            if cur & eb:
+                cov = elem_cov[e]
+                if not (cov & used):
+                    p += 1
+                    if p > k:
+                        failed[cur] = k
+                        return False
+                    used |= cov
+                    ms = 0
+                    for sm in elem_sb[e]:
                         c = (sm & cur).bit_count()
                         if c > ms:
                             ms = c
-                p_max += ms
-                if rem_cnt - p_max > (k - p) * max_s:
-                    return False
-
-        # Branch on best_e with sibling exclusion and dead-element cut.
-        cur_avail = avail
-        nc = len(cands)
-        for idx, (ov, sb, sm) in enumerate(cands):
-            if ov + top_km1 < rem_cnt:
-                return False
-            cur_avail &= ~sb
-            if can_cover(cur & ~sm, cur_avail, k - 1):
-                return True
-            if idx + 1 < nc:
-                lt = sm & cur
-                while lt:
-                    lsb = lt & -lt
-                    if not (elem_cov[lsb.bit_length() - 1] & cur_avail):
+                    p_max += ms
+                    if rem_cnt - p_max > (k - p) * max_s:
+                        failed[cur] = k
                         return False
-                    lt ^= lsb
+
+        cands = [((sm & cur).bit_count(), sm) for sm in elem_sb[best_e]]
+        cands.sort(reverse=True)
+        for ov, sm in cands:
+            if ov + top_km1 < rem_cnt:
+                break
+            if can(cur & ~sm, k - 1):
+                return True
+
+        failed[cur] = k
         return False
 
-    # Iterative deepening from root_lb to ub - 1; stops at first optimal cover.
-    for target in range(root_lb, ub):
-        if can_cover(full, all_sets, target):
+    # Iterative deepening from lb to ub - 1; first hit is optimal.
+    for target in range(lb, ub):
+        if can(full, target):
             return target
     return ub
 
