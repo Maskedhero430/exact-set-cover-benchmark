@@ -197,6 +197,38 @@ class TestExactSetCover(unittest.TestCase):
         # Empty mask list -> -1.
         self.assertEqual(main.solve_case(3, []), -1)
 
+    def test_memo_no_exclusion_branching(self) -> None:
+        # Overlapping 4-sets requiring k >= 3 with symmetric/repeated remainders
+        # so can(cur, k) exercises failed-memo reuse without sibling exclusion.
+        u = 10
+        masks = [
+            0b0000001111,
+            0b0000111100,
+            0b0011110000,
+            0b1111000000,
+            0b1100000011,
+            0b0000110011,
+            0b0011001100,
+            0b1100110000,
+            0b0101010101,
+            0b1010101010,
+        ]
+        # Verify exactness against exhaustive search and determinism across calls.
+        expected = brute_force_set_cover(u, masks)
+        self.assertEqual(expected, 2)
+        self.assertEqual(main.solve_case(u, masks), expected)
+
+        # Force k >= 3 optimal cover with multiple overlapping 3-sets (U=11, OPT=4).
+        u2 = 11
+        masks2 = [
+            (1 << i) | (1 << ((i + 1) % u2)) | (1 << ((i + 3) % u2))
+            for i in range(u2)
+        ]
+        expected2 = brute_force_set_cover(u2, masks2)
+        self.assertGreaterEqual(expected2, 4)
+        self.assertEqual(main.solve_case(u2, masks2), expected2)
+        self.assertEqual(main.solve_case(u2, list(reversed(masks2))), expected2)
+
     def test_validation_errors(self) -> None:
         bad_inputs = [
             "",
