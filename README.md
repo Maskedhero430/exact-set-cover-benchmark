@@ -10,8 +10,9 @@ Uses the Python standard library only (no third-party dependencies, no network a
 
 ## I/O
 
-- **Grader mode:** if `/input` contains a `.in` file, `main.py` reads the sole `/input/<id>.in` file, creates `/output` if needed, and writes the answer to `/output/<id>.out`.
-- **Local fallback:** if `/input` does not exist or contains no `.in` files, `main.py` reads from `stdin` and writes to `stdout`.
+- Directories default to `/input` and `/output`, overridden by `MAKEFUN_INPUT_DIR` and `MAKEFUN_OUTPUT_DIR` if set.
+- **Grader mode:** if the input directory contains a `.in` file, `main.py` reads the sole `<id>.in` file, creates the output directory if needed, and writes `<id>.out` (mode `0644`).
+- **Local fallback:** if the input directory does not exist or contains no `.in` files, `main.py` reads from `stdin` and writes to `stdout`.
 
 ## Input / Output Format
 
@@ -61,8 +62,8 @@ python3 test_main.py
 
 ## Algorithm
 
-- Fast token parsing over raw bytes (`bytes.split()`) with integer bitmasks.
+- Fast token parsing via `list(map(int, raw.split()))` with index-pointer validation and integer bitmasks.
 - Fixed-point exact reductions: remove empty/duplicate subsets, force uniquely covering sets, and drop dominated elements and dominated sets.
 - Split independent connected components and compact active element bits.
-- Single max-cover greedy upper bound and root lower bound combining volume, top-`k` sum, and static-order disjoint covering-set packing with residual volume (no dual ascent).
-- Iterative-deepening search without sibling exclusion plus `failed` memoization (`cur -> max infeasible k`), static-order branching element (ordered by covering degree ascending), fast `k=1`/`k=2` base cases, volume/top-`k` bounds, static-order packing bound with residual volume, and candidates ordered by descending overlap.
+- Single max-cover greedy upper bound and root lower bound combining volume, top-`k` sum, and static-order disjoint covering-set packing with residual volume.
+- Iterative-deepening search with sibling exclusion (`avail` bitmask over set indices), static-order branching element (ordered by covering degree ascending), fast `k=1`/`k=2` base cases respecting `avail`, volume/top-`k` and static-order packing+residual bounds, and candidates ordered by descending overlap.

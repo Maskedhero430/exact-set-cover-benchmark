@@ -161,7 +161,7 @@ def _solve_component(rem: int, sets: list[int]) -> int:
 
     sets = sorted(sets, key=int.bit_count, reverse=True)
     elem_cov: list[int] = [0] * u
-    elem_sb: list[list[int]] = [[] for _ in range(u)]
+    elem_sb_lists: list[list[tuple[int, int]]] = [[] for _ in range(u)]
     for i, s in enumerate(sets):
         bit = 1 << i
         t = s
@@ -169,8 +169,9 @@ def _solve_component(rem: int, sets: list[int]) -> int:
             lsb = t & -t
             e = lsb.bit_length() - 1
             elem_cov[e] |= bit
-            elem_sb[e].append(s)
+            elem_sb_lists[e].append((i, s))
             t ^= lsb
+    elem_sb_idx = [tuple(lst) for lst in elem_sb_lists]
 
     # Single greedy upper bound (max uncovered elements per step).
     r = full
@@ -214,15 +215,12 @@ def _solve_component(rem: int, sets: list[int]) -> int:
     if lb >= ub:
         return ub
 
-    # cur -> maximum k already proven infeasible (pure function of cur, no sibling exclusion).
-    failed: dict[int, int] = {}
+    all_sets = (1 << len(sets)) - 1
 
-    def can(cur: int, k: int) -> bool:
+    def can(cur: int, k: int, avail: int) -> bool:
         if cur == 0:
             return True
         if k <= 0:
-            return False
-        if failed.get(cur, -1) >= k:
             return False
 
         best_e = -1
@@ -232,36 +230,35 @@ def _solve_component(rem: int, sets: list[int]) -> int:
                 break
 
         if k == 1:
-            for sm in elem_sb[best_e]:
-                if (sm & cur) == cur:
+            for si, sm in elem_sb_idx[best_e]:
+                if (avail & (1 << si)) and (sm & cur) == cur:
                     return True
-            failed[cur] = 1
             return False
 
         if k == 2:
-            for sm in elem_sb[best_e]:
+            for si, sm in elem_sb_idx[best_e]:
+                if not (avail & (1 << si)):
+                    continue
                 r2 = cur & ~sm
                 if r2 == 0:
                     return True
                 e2 = (r2 & -r2).bit_length() - 1
-                for sm2 in elem_sb[e2]:
-                    if (sm2 & r2) == r2:
+                for si2, sm2 in elem_sb_idx[e2]:
+                    if (avail & (1 << si2)) and (sm2 & r2) == r2:
                         return True
-            failed[cur] = 2
             return False
 
+        # Valid relaxations over all sets (avail is a subset of all sets).
         rem_cnt = cur.bit_count()
         sizes = [g for s in sets if (g := (s & cur).bit_count())]
-        if len(sizes) <= k:
-            return True
+        if not sizes:
+            return False
         sizes.sort(reverse=True)
         max_s = sizes[0]
         if rem_cnt > k * max_s:
-            failed[cur] = k
             return False
         top_km1 = sum(sizes[: k - 1])
-        if top_km1 + sizes[k - 1] < rem_cnt:
-            failed[cur] = k
+        if len(sizes) >= k and top_km1 + sizes[k - 1] < rem_cnt:
             return False
 
         used = 0
@@ -273,33 +270,38 @@ def _solve_component(rem: int, sets: list[int]) -> int:
                 if not (cov & used):
                     p += 1
                     if p > k:
-                        failed[cur] = k
                         return False
                     used |= cov
                     ms = 0
-                    for sm in elem_sb[e]:
+                    for _, sm in elem_sb_idx[e]:
                         c = (sm & cur).bit_count()
                         if c > ms:
                             ms = c
                     p_max += ms
                     if rem_cnt - p_max > (k - p) * max_s:
-                        failed[cur] = k
                         return False
 
-        cands = [((sm & cur).bit_count(), sm) for sm in elem_sb[best_e]]
+        cands = [
+            ((sm & cur).bit_count(), si, sm)
+            for si, sm in elem_sb_idx[best_e]
+            if avail & (1 << si)
+        ]
+        if not cands:
+            return False
         cands.sort(reverse=True)
-        for ov, sm in cands:
+        cur_avail = avail
+        for ov, si, sm in cands:
             if ov + top_km1 < rem_cnt:
                 break
-            if can(cur & ~sm, k - 1):
+            cur_avail &= ~(1 << si)
+            if can(cur & ~sm, k - 1, cur_avail):
                 return True
 
-        failed[cur] = k
         return False
 
     # Iterative deepening from lb to ub - 1; first hit is optimal.
     for target in range(lb, ub):
-        if can(full, target):
+        if can(full, target, all_sets):
             return target
     return ub
 
@@ -325,25 +327,25 @@ def solve_case(u: int, masks: list[int]) -> int:
 
 
 def solve_bytes(raw: bytes) -> bytes:
-    data = raw.split()
-    if not data:
+    tokens = raw.split()
+    if not tokens:
         raise ValueError("Empty input")
-    it = iter(data)
+    nums = list(map(int, tokens))
+    n = len(nums)
+    pos = 0
 
-    try:
-        t = int(next(it))
-    except StopIteration as exc:
-        raise ValueError("Missing T") from exc
+    t = nums[pos]
+    pos += 1
     if t < 1:
         raise ValueError(f"T must be >= 1, got {t}")
 
     out: list[str] = []
     for _ in range(t):
-        try:
-            u = int(next(it))
-            m = int(next(it))
-        except StopIteration as exc:
-            raise ValueError("Truncated test case header") from exc
+        if pos + 2 > n:
+            raise ValueError("Truncated test case header")
+        u = nums[pos]
+        m = nums[pos + 1]
+        pos += 2
         if u < 1:
             raise ValueError(f"U must be >= 1, got {u}")
         if m < 0:
@@ -351,21 +353,20 @@ def solve_bytes(raw: bytes) -> bytes:
 
         masks: list[int] = []
         for _ in range(m):
-            try:
-                k = int(next(it))
-            except StopIteration as exc:
-                raise ValueError("Truncated subset size") from exc
+            if pos >= n:
+                raise ValueError("Truncated subset size")
+            k = nums[pos]
+            pos += 1
             if k < 0:
                 raise ValueError(f"k must be >= 0, got {k}")
+            if pos + k > n:
+                raise ValueError("Truncated subset element")
             mask = 0
-            for _ in range(k):
-                try:
-                    e = int(next(it))
-                except StopIteration as exc:
-                    raise ValueError("Truncated subset element") from exc
+            for e in nums[pos : pos + k]:
                 if e < 0 or e >= u:
                     raise ValueError(f"Element {e} out of range [0, {u - 1}]")
                 mask |= 1 << e
+            pos += k
             if mask:
                 masks.append(mask)
 
@@ -374,7 +375,11 @@ def solve_bytes(raw: bytes) -> bytes:
     return ("\n".join(out) + "\n").encode()
 
 
-def main(input_dir: str = "/input", output_dir: str = "/output") -> None:
+def main(input_dir: str | None = None, output_dir: str | None = None) -> None:
+    if input_dir is None:
+        input_dir = os.environ.get("MAKEFUN_INPUT_DIR") or "/input"
+    if output_dir is None:
+        output_dir = os.environ.get("MAKEFUN_OUTPUT_DIR") or "/output"
     in_files = (
         sorted(
             f
@@ -392,6 +397,7 @@ def main(input_dir: str = "/input", output_dir: str = "/output") -> None:
             result = solve_bytes(fh.read())
         os.makedirs(output_dir, exist_ok=True)
         with open(os.path.join(output_dir, f"{name[:-3]}.out"), "wb") as fh:
+            os.fchmod(fh.fileno(), 0o644)
             fh.write(result)
     else:
         sys.stdout.buffer.write(solve_bytes(sys.stdin.buffer.read()))

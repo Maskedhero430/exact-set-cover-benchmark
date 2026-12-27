@@ -117,6 +117,45 @@ class TestExactSetCover(unittest.TestCase):
             fake_out.flush()
             self.assertEqual(fake_out_buf.getvalue(), b"2\n-1\n")
 
+    def test_file_io_env_and_umask(self) -> None:
+        sample_in = (
+            b"2\n"
+            b"5 4\n"
+            b"3 0 1 2\n"
+            b"2 2 3\n"
+            b"2 3 4\n"
+            b"3 0 2 4\n"
+            b"4 3\n"
+            b"2 0 1\n"
+            b"2 1 2\n"
+            b"1 0\n"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            in_dir = os.path.join(tmp, "in")
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(in_dir)
+            with open(os.path.join(in_dir, "envcase.in"), "wb") as fh:
+                fh.write(sample_in)
+
+            # (a) Env-var override with no args to main.main().
+            env = {"MAKEFUN_INPUT_DIR": in_dir, "MAKEFUN_OUTPUT_DIR": out_dir}
+            with mock.patch.dict(os.environ, env, clear=False):
+                main.main()
+            out_path = os.path.join(out_dir, "envcase.out")
+            self.assertTrue(os.path.isfile(out_path))
+            with open(out_path, "rb") as fh:
+                self.assertEqual(fh.read(), b"2\n-1\n")
+
+            # (b) Output file mode must be 0o644 even under umask 0o077.
+            out_umask_dir = os.path.join(tmp, "out_umask")
+            old_umask = os.umask(0o077)
+            try:
+                main.main(input_dir=in_dir, output_dir=out_umask_dir)
+            finally:
+                os.umask(old_umask)
+            umask_out_path = os.path.join(out_umask_dir, "envcase.out")
+            self.assertEqual(os.stat(umask_out_path).st_mode & 0o777, 0o644)
+
     def test_edge_cases_cli(self) -> None:
         inp = "\r\n".join(
             [
